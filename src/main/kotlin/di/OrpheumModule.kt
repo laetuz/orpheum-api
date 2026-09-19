@@ -8,6 +8,7 @@ import id.neotica.domain.repository.CatalogRepository
 import id.neotica.domain.repository.PlaylistRepository
 import id.neotica.route.AdminRoute
 import id.neotica.route.CatalogRoute
+import id.neotica.route.MediaRoute
 import id.neotica.route.PlaylistRoute
 import id.neotica.route.StreamRoute
 import io.ktor.client.HttpClient
@@ -28,6 +29,7 @@ val orpheumModule = module {
 
     singleOf(::AdminRoute)
     singleOf(::CatalogRoute)
+    singleOf(::MediaRoute)
     singleOf(::PlaylistRoute)
     singleOf(::StreamRoute)
 }

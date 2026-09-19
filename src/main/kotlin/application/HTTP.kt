@@ -16,6 +16,7 @@ fun Application.configureHTTP() {
         allowHeader("password")
         allowHeader(HttpHeaders.ContentType)
         allowHost("neotica.id")
+        allowHost("localhost:8080")
 //        anyHost() // @TODO: Don't do this in production if possible. Try to limit it.
     }
 }

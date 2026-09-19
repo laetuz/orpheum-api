@@ -18,6 +18,7 @@ import id.neotica.domain.repository.mapper.toTrack
 import id.neotica.utils.PaginatedResponse
 import id.neotica.utils.PaginationParams
 import id.neotica.utils.paginate
+import id.neotica.utils.toStoragePath
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
@@ -138,7 +139,7 @@ class CatalogRepositoryImpl(
             this.artist = artistEntity
             this.title = title
             this.releaseYear = releaseYear
-            this.coverUrl = coverUrl
+            this.coverUrl = coverUrl?.toStoragePath()
             this.createdAt = java.time.LocalDateTime.now()
         }.toAlbum()
     }
@@ -175,7 +176,7 @@ class CatalogRepositoryImpl(
         // Only update fields if they were provided in the request
         title?.let { album.title = it }
         releaseYear?.let { album.releaseYear = it }
-        coverUrl?.let { album.coverUrl = it }
+        coverUrl?.let { album.coverUrl = it.toStoragePath() }
 
         album.toAlbum()
     }

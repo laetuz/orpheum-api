@@ -2,6 +2,7 @@ package id.neotica
 
 import id.neotica.route.AdminRoute
 import id.neotica.route.CatalogRoute
+import id.neotica.route.MediaRoute
 import id.neotica.route.PlaylistRoute
 import id.neotica.route.StreamRoute
 import io.ktor.server.application.*
@@ -12,6 +13,7 @@ import org.koin.ktor.ext.inject
 fun Application.configureRouting() {
     val catalogRoute by inject<CatalogRoute>()
     val adminRoute by inject<AdminRoute>()
+    val mediaRoute by inject<MediaRoute>()
     val playlistRoute by inject<PlaylistRoute>()
     val streamRoute by inject<StreamRoute>()
 
@@ -22,6 +24,7 @@ fun Application.configureRouting() {
 
         catalogRoute.invoke(this)
         adminRoute.invoke(this)
+        mediaRoute.invoke(this)
         playlistRoute.invoke(this)
         streamRoute.invoke(this)
     }
