@@ -1,0 +1,984 @@
+openapi: 3.0.3
+info:
+  title: Orpheum API
+  description: |
+    Ktor backend — music catalog, playlists, and media streaming/proxying.
+
+    Audio and cover art are proxied from SeaweedFS; clients never see the storage
+    host. Media is addressed by opaque IDs (`/stream/{track_id}`) or AES-encrypted
+    tokens (`/media/{token}`).
+
+    **Pagination:** list endpoints accept `?page=` (>= 1) and `?limit=` (1–50,
+    default 10). Responses use the `Paginated*` schemas with `page`, `limit`,
+    `total_items`, and `total_pages`.
+
+    **Auth:** admin and user-scoped endpoints require a JWT access token
+    (`Authorization: Bearer <token>`, or the `auth_token` cookie). `GET /playlists/{slug}`
+    optionally accepts a token to access private playlists.
+  version: 1.1.2
+servers:
+  - url: http://localhost:8079
+    description: Local dev
+
+paths:
+  # ── Health ──────────────────────────────────────────
+  /:
+    get:
+      summary: Health check
+      operationId: health
+      responses:
+        "200":
+          description: OK
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Orpheum API v0.1.0 is online and ready to stream."
+
+  # ── Home ────────────────────────────────────────────
+  /home:
+    get:
+      summary: Homepage feed — recent albums and randomized recent tracks
+      description: |
+        `recent_albums` is newest-first. `recent_tracks` is drawn from a recent pool
+        (ordered by parent album date) and shuffled per request. No auth.
+      operationId: getHomeFeed
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+      responses:
+        "200":
+          description: Homepage feed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFeed"
+
+  # ── Catalog ─────────────────────────────────────────
+  /catalog/albums/new:
+    get:
+      summary: Newest albums
+      operationId: getNewAlbums
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated albums
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedAlbums"
+
+  /catalog/tracks/new:
+    get:
+      summary: Newest tracks (sorted by parent album creation date)
+      operationId: getNewTracks
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated tracks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedTracks"
+
+  /catalog/new-releases:
+    get:
+      summary: Alias of /catalog/albums/new
+      operationId: getNewReleases
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated albums
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedAlbums"
+
+  /catalog/search:
+    get:
+      summary: Search tracks by title or artist name (case-insensitive)
+      operationId: searchTracks
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Search query
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated tracks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedTracks"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /artists/{artist_id}/albums:
+    get:
+      summary: Albums by artist
+      operationId: getArtistAlbums
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+      responses:
+        "200":
+          description: Albums
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Album"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /albums/{album_id}:
+    get:
+      summary: Album detail with its tracks
+      operationId: getAlbumWithTracks
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+      responses:
+        "200":
+          description: Album with tracks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlbumWithTracks"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Media ───────────────────────────────────────────
+  /stream/{track_id}:
+    get:
+      summary: Proxy audio file from SeaweedFS
+      operationId: streamTrack
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: Raw audio bytes (streamed)
+          content:
+            audio/*:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /media/{token}:
+    get:
+      summary: Proxy a stored asset (album cover art) from SeaweedFS
+      description: |
+        The token is an AES-GCM-encrypted internal storage path, so the storage
+        host is never exposed. Cover paths are resolved through the `buckets/` S3
+        namespace; database values remain root-relative.
+      operationId: getMedia
+      parameters:
+        - $ref: "#/components/parameters/MediaToken"
+      responses:
+        "200":
+          description: Raw asset bytes (streamed)
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  # ── Playlists ───────────────────────────────────────
+  /playlists/{slug}:
+    get:
+      summary: Playlist detail with its tracks
+      description: Public playlists readable without auth; private playlists require ownership.
+      operationId: getPlaylist
+      security:
+        - jwt: []
+        - {}
+      parameters:
+        - $ref: "#/components/parameters/Slug"
+      responses:
+        "200":
+          description: Playlist with tracks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaylistWithTracks"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /playlists:
+    get:
+      summary: List the authenticated user's playlists
+      operationId: getUserPlaylists
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated playlists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedPlaylists"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      summary: Create a playlist
+      operationId: createPlaylist
+      security:
+        - jwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePlaylistRequest"
+      responses:
+        "201":
+          description: Created playlist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Playlist"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /playlists/{slug}/tracks:
+    post:
+      summary: Add a track to a playlist
+      operationId: addPlaylistTrack
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/Slug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaylistTrackRequest"
+      responses:
+        "200":
+          description: Track added
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Track added successfully."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /playlists/{slug}/tracks/{track_id}:
+    delete:
+      summary: Remove a track from a playlist
+      operationId: removePlaylistTrack
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/Slug"
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: Track removed
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Track removed successfully."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Admin ───────────────────────────────────────────
+  /admin/artists:
+    post:
+      summary: Create (or return existing) artist
+      operationId: createArtist
+      security:
+        - jwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateArtistRequest"
+      responses:
+        "201":
+          description: Created artist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Artist"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /admin/albums:
+    post:
+      summary: Create (or return existing) album
+      operationId: createAlbum
+      security:
+        - jwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAlbumRequest"
+      responses:
+        "201":
+          description: Created album
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Album"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /admin/tracks:
+    post:
+      summary: Upload a track (multipart)
+      description: Uploads audio to SeaweedFS at `orpheum/{UUID}-{safeName}`, then creates the DB row.
+      operationId: createTrack
+      security:
+        - jwt: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - album_id
+                - title
+                - file
+              properties:
+                album_id:
+                  type: string
+                  format: uuid
+                title:
+                  type: string
+                track_number:
+                  type: integer
+                  default: 1
+                duration_seconds:
+                  type: integer
+                  default: 0
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Created track
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Track"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /admin/albums/{album_id}:
+    put:
+      summary: Update an album (provided fields only)
+      operationId: updateAlbum
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EditAlbumRequest"
+      responses:
+        "200":
+          description: Updated album
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Album"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete an album (cascades tracks)
+      operationId: deleteAlbum
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+      responses:
+        "200":
+          description: Album deleted
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Album deleted successfully."
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/albums/{album_id}/tracks/reorder:
+    put:
+      summary: Reorder an album's tracks
+      description: |
+        `track_ids` must contain exactly the album's tracks (same length, same IDs,
+        no duplicates); the array order defines the new `track_number` values 1..N.
+        Applied in a single transaction.
+      operationId: reorderAlbumTracks
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReorderTracksRequest"
+      responses:
+        "200":
+          description: Reordered tracks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Track"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/tracks/{track_id}:
+    put:
+      summary: Update a track (provided fields only)
+      operationId: updateTrack
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EditTrackRequest"
+      responses:
+        "200":
+          description: Updated track
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Track"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete a track and its stored file
+      operationId: deleteTrack
+      security:
+        - jwt: []
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: Track and file deleted
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Track and file deleted successfully."
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+components:
+  securitySchemes:
+    jwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT access token. Also accepted as cookie `auth_token`.
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 10
+    ArtistId:
+      name: artist_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AlbumId:
+      name: album_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TrackId:
+      name: track_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MediaToken:
+      name: token
+      in: path
+      required: true
+      schema:
+        type: string
+      description: AES-GCM encrypted internal storage path
+    Slug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+
+  schemas:
+    Album:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        artist_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        release_year:
+          type: integer
+          example: 2024
+        cover_url:
+          type: string
+          nullable: true
+          description: Relative media URL (`/media/<token>`) or null. Resolve against the API origin.
+          example: /media/abc123.def456
+        created_at:
+          type: string
+          example: "2024-12-04T14:32:45.584"
+        artist_name:
+          type: string
+      required:
+        - id
+        - artist_id
+        - title
+        - release_year
+        - created_at
+        - artist_name
+
+    Track:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        album_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        duration_seconds:
+          type: integer
+          example: 240
+        file_url:
+          type: string
+          description: Internal storage path; play audio via `GET /stream/{id}`, not directly.
+          example: orpheum/uuid-filename.mp3
+        track_number:
+          type: integer
+          example: 1
+        artist_name:
+          type: string
+        album_cover:
+          type: string
+          nullable: true
+          description: Relative media URL (`/media/<token>`) or null.
+          example: /media/abc123.def456
+      required:
+        - id
+        - album_id
+        - title
+        - duration_seconds
+        - file_url
+        - track_number
+        - artist_name
+
+    Artist:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        bio:
+          type: string
+          nullable: true
+        image_url:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          example: "2024-12-04T14:32:45.584"
+      required:
+        - id
+        - name
+        - created_at
+
+    Playlist:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+        slug:
+          type: string
+          example: my-playlist
+        title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        is_public:
+          type: boolean
+          default: false
+        created_at:
+          type: string
+          example: "2024-12-04T14:32:45.584"
+      required:
+        - id
+        - user_id
+        - slug
+        - title
+        - is_public
+        - created_at
+
+    AlbumWithTracks:
+      type: object
+      properties:
+        album:
+          $ref: "#/components/schemas/Album"
+        tracks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+      required:
+        - album
+        - tracks
+
+    HomeFeed:
+      type: object
+      properties:
+        recent_tracks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+        recent_albums:
+          type: array
+          items:
+            $ref: "#/components/schemas/Album"
+      required:
+        - recent_tracks
+        - recent_albums
+
+    PlaylistWithTracks:
+      type: object
+      properties:
+        playlist:
+          $ref: "#/components/schemas/Playlist"
+        tracks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+      required:
+        - playlist
+        - tracks
+
+    PaginatedAlbums:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Album"
+        page:
+          type: integer
+        limit:
+          type: integer
+        total_items:
+          type: integer
+          format: int64
+        total_pages:
+          type: integer
+      required:
+        - data
+        - page
+        - limit
+        - total_items
+        - total_pages
+
+    PaginatedTracks:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+        page:
+          type: integer
+        limit:
+          type: integer
+        total_items:
+          type: integer
+          format: int64
+        total_pages:
+          type: integer
+      required:
+        - data
+        - page
+        - limit
+        - total_items
+        - total_pages
+
+    PaginatedPlaylists:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Playlist"
+        page:
+          type: integer
+        limit:
+          type: integer
+        total_items:
+          type: integer
+          format: int64
+        total_pages:
+          type: integer
+      required:
+        - data
+        - page
+        - limit
+        - total_items
+        - total_pages
+
+    CreateArtistRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        bio:
+          type: string
+          nullable: true
+        image_url:
+          type: string
+          nullable: true
+      required:
+        - name
+
+    CreateAlbumRequest:
+      type: object
+      properties:
+        artist_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        release_year:
+          type: integer
+        cover_url:
+          type: string
+          nullable: true
+      required:
+        - artist_id
+        - title
+        - release_year
+
+    EditAlbumRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          nullable: true
+        release_year:
+          type: integer
+          nullable: true
+        cover_url:
+          type: string
+          nullable: true
+
+    EditTrackRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          nullable: true
+        track_number:
+          type: integer
+          nullable: true
+          minimum: 1
+
+    ReorderTracksRequest:
+      type: object
+      properties:
+        track_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Exactly the album's track IDs, in the desired order.
+      required:
+        - track_ids
+
+    CreatePlaylistRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        is_public:
+          type: boolean
+          default: false
+      required:
+        - title
+
+    PlaylistTrackRequest:
+      type: object
+      properties:
+        track_id:
+          type: string
+          format: uuid
+      required:
+        - track_id
+
+    ErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+      required:
+        - message
+
+  responses:
+    BadRequest:
+      description: Missing or invalid request parameter/body
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: "Invalid album ID format."
+    Unauthorized:
+      description: Invalid or missing authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Access denied (e.g. private playlist)
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: "This playlist is private."
+    NotFound:
+      description: Resource not found
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: "Album not found."
+    BadGateway:
+      description: Storage server unreachable or returned non-2xx
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: "Failed to fetch asset from storage."
+    InternalServerError:
+      description: Internal server error (details logged server-side only)
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: "Failed to connect to storage vault."

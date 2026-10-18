@@ -1,8 +1,12 @@
 package id.neotica.route
 
+import id.neotica.domain.model.catalog.ReorderTracksResult
+import id.neotica.domain.model.catalog.UpdateTrackResult
 import id.neotica.domain.model.catalog.request.CreateAlbumRequest
 import id.neotica.domain.model.catalog.request.CreateArtistRequest
 import id.neotica.domain.model.catalog.request.EditAlbumRequest
+import id.neotica.domain.model.catalog.request.EditTrackRequest
+import id.neotica.domain.model.catalog.request.ReorderTracksRequest
 import id.neotica.domain.repository.CatalogRepository
 import id.neotica.utils.Constants.AUTH_JWT
 import id.neotica.utils.Constants.WEED_URL
@@ -138,6 +142,44 @@ class AdminRoute(
                         call.respond(HttpStatusCode.OK, updatedAlbum)
                     } else {
                         call.respond(HttpStatusCode.NotFound, "Album not found or invalid ID.")
+                    }
+                }
+
+                // PUT /admin/tracks/{track_id} (Update Track)
+                put("/tracks/{track_id}") {
+                    val trackId = call.parameters["track_id"]
+                        ?: return@put call.respond(HttpStatusCode.BadRequest, "Missing track_id.")
+
+                    val request = call.receive<EditTrackRequest>()
+
+                    if (request.title == null && request.trackNumber == null) {
+                        return@put call.respond(HttpStatusCode.BadRequest, "No fields to update.")
+                    }
+                    if (request.title != null && request.title.isBlank()) {
+                        return@put call.respond(HttpStatusCode.BadRequest, "Track title cannot be blank.")
+                    }
+                    if (request.trackNumber != null && request.trackNumber <= 0) {
+                        return@put call.respond(HttpStatusCode.BadRequest, "Track number must be positive.")
+                    }
+
+                    when (val result = repository.updateTrack(trackId, request.title, request.trackNumber)) {
+                        is UpdateTrackResult.Success -> call.respond(HttpStatusCode.OK, result.track)
+                        is UpdateTrackResult.NotFound -> call.respond(HttpStatusCode.NotFound, "Track not found or invalid ID.")
+                        is UpdateTrackResult.DuplicateTitle -> call.respond(HttpStatusCode.BadRequest, "A track with this title already exists in the album.")
+                    }
+                }
+
+                // PUT /admin/albums/{album_id}/tracks/reorder (Reorder Album Tracks)
+                put("/albums/{album_id}/tracks/reorder") {
+                    val albumId = call.parameters["album_id"]
+                        ?: return@put call.respond(HttpStatusCode.BadRequest, "Missing album_id.")
+
+                    val request = call.receive<ReorderTracksRequest>()
+
+                    when (val result = repository.reorderAlbumTracks(albumId, request.trackIds)) {
+                        is ReorderTracksResult.Success -> call.respond(HttpStatusCode.OK, result.tracks)
+                        is ReorderTracksResult.NotFound -> call.respond(HttpStatusCode.NotFound, "Album not found or invalid ID.")
+                        is ReorderTracksResult.Mismatch -> call.respond(HttpStatusCode.BadRequest, "track_ids must match exactly the album's tracks.")
                     }
                 }
 

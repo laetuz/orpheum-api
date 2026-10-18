@@ -10,7 +10,10 @@ import id.neotica.domain.NeoDatabase
 import id.neotica.domain.model.catalog.Album
 import id.neotica.domain.model.catalog.AlbumWithTracks
 import id.neotica.domain.model.catalog.Artist
+import id.neotica.domain.model.catalog.ReorderTracksResult
 import id.neotica.domain.model.catalog.Track
+import id.neotica.domain.model.catalog.UpdateTrackResult
+import id.neotica.domain.model.home.HomeFeed
 import id.neotica.domain.repository.CatalogRepository
 import id.neotica.domain.repository.mapper.toAlbum
 import id.neotica.domain.repository.mapper.toArtist
@@ -24,6 +27,7 @@ import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.lowerCase
+import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
@@ -71,6 +75,29 @@ class CatalogRepositoryImpl(
             .all()
             .orderBy(AlbumTable.createdAt to SortOrder.DESC)
             .paginate(params) { it.toAlbum() }
+    }
+
+    override suspend fun getHomeFeed(limit: Int): HomeFeed = db.dbQuery {
+        val recentAlbums = AlbumEntity
+            .all()
+            .orderBy(AlbumTable.createdAt to SortOrder.DESC)
+            .limit(limit)
+            .map { it.toAlbum() }
+
+        // Tracks have no timestamp, so "recent" follows the parent album date.
+        // Pull a wider recent pool and shuffle it so the homepage varies per request.
+        val poolSize = maxOf(limit * 5, 50)
+        val trackQuery = TrackTable.innerJoin(AlbumTable)
+            .selectAll()
+            .orderBy(AlbumTable.createdAt to SortOrder.DESC)
+
+        val recentTracks = TrackEntity.wrapRows(trackQuery)
+            .limit(poolSize)
+            .map { it.toTrack() }
+            .shuffled()
+            .take(limit)
+
+        HomeFeed(recentTracks = recentTracks, recentAlbums = recentAlbums)
     }
 
     override suspend fun getArtistAlbums(artistId: String): List<Album> = db.dbQuery {
@@ -179,6 +206,56 @@ class CatalogRepositoryImpl(
         coverUrl?.let { album.coverUrl = it.toStoragePath() }
 
         album.toAlbum()
+    }
+
+    override suspend fun updateTrack(
+        trackId: String, title: String?, trackNumber: Int?
+    ): UpdateTrackResult = db.dbQuery {
+        val uuid = try { UUID.fromString(trackId) } catch (e: Exception) {
+            return@dbQuery UpdateTrackResult.NotFound
+        }
+        val track = TrackEntity.findById(uuid) ?: return@dbQuery UpdateTrackResult.NotFound
+
+        if (title != null) {
+            val duplicate = TrackEntity.find {
+                (TrackTable.albumId eq track.album.id.value) and
+                (TrackTable.title.lowerCase() eq title.lowercase()) and
+                (TrackTable.id neq uuid)
+            }.singleOrNull()
+
+            if (duplicate != null) return@dbQuery UpdateTrackResult.DuplicateTitle
+        }
+
+        title?.let { track.title = it }
+        trackNumber?.let { track.trackNumber = it }
+
+        UpdateTrackResult.Success(track.toTrack())
+    }
+
+    override suspend fun reorderAlbumTracks(
+        albumId: String, trackIds: List<String>
+    ): ReorderTracksResult = db.dbQuery {
+        val uuid = try { UUID.fromString(albumId) } catch (e: Exception) {
+            return@dbQuery ReorderTracksResult.NotFound
+        }
+        val album = AlbumEntity.findById(uuid) ?: return@dbQuery ReorderTracksResult.NotFound
+
+        val currentIds = album.tracks.map { it.id.value.toString() }
+        val matches = trackIds.size == currentIds.size &&
+            trackIds.size == trackIds.toSet().size &&
+            trackIds.toSet() == currentIds.toSet()
+
+        if (!matches) return@dbQuery ReorderTracksResult.Mismatch
+
+        trackIds.forEachIndexed { index, id ->
+            TrackEntity.findById(UUID.fromString(id))?.trackNumber = index + 1
+        }
+
+        val ordered = album.tracks
+            .orderBy(TrackTable.trackNumber to SortOrder.ASC)
+            .map { it.toTrack() }
+
+        ReorderTracksResult.Success(ordered)
     }
 
     override suspend fun deleteAlbum(albumId: String): Boolean = db.dbQuery {

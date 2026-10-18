@@ -8,6 +8,7 @@ import id.neotica.domain.repository.CatalogRepository
 import id.neotica.domain.repository.PlaylistRepository
 import id.neotica.route.AdminRoute
 import id.neotica.route.CatalogRoute
+import id.neotica.route.HomeRoute
 import id.neotica.route.MediaRoute
 import id.neotica.route.PlaylistRoute
 import id.neotica.route.StreamRoute
@@ -29,6 +30,7 @@ val orpheumModule = module {
 
     singleOf(::AdminRoute)
     singleOf(::CatalogRoute)
+    singleOf(::HomeRoute)
     singleOf(::MediaRoute)
     singleOf(::PlaylistRoute)
     singleOf(::StreamRoute)
